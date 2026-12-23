@@ -3,7 +3,7 @@ name: ztnet
 description: ZTNET - ZeroTier controller web UI with OIDC directory profiles
 type: application
 version: 0.1.0
-appVersion: "0.1.0"
+appVersion: "91c78ad"
 sources:
   - https://code-dev.whiteblossom.net/platform/ztnet
 annotations:

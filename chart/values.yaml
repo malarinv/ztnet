@@ -20,6 +20,12 @@ service:
   type: ClusterIP
   port: 3000
 
+# The ztnet image is pulled from the private Forgejo registry; the chart's
+# ExternalSecret (registry-credentials-externalsecret.yaml) projects
+# forgejo-registry-credentials from OpenBao's platform image-pull identity.
+imagePullSecrets:
+  - name: forgejo-registry-credentials
+
 podLabels:
   app.kubernetes.io/tier: web
 
