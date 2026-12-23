@@ -29,6 +29,12 @@ imagePullSecrets:
 podLabels:
   app.kubernetes.io/tier: web
 
+# Reloader restarts the pod when ztnet-web-secrets changes (rotated OIDC
+# client secret, NEXTAUTH_SECRET, authtoken). Without it the process keeps the
+# old OIDC secret in its environment and Authelia answers invalid_client.
+deploymentAnnotations:
+  reloader.stakater.com/auto: "true"
+
 ingress:
   enabled: true
   type: traefik
