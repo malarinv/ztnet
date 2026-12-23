@@ -7,7 +7,7 @@ metadata:
     gitea.whiteblossom.xyz/project-slug: platform/ztnet
     github.com/project-slug: platform/ztnet
     backstage.io/kubernetes-id: ztnet
-    backstage.io/kubernetes-namespace: ztnet
+    backstage.io/kubernetes-namespace: platform-ztnet
     backstage.io/kubernetes-label-selector: app.kubernetes.io/instance=ztnet
     backstage.io/flux-chart-path: ./chart
     backstage.io/techdocs-ref: dir:.
