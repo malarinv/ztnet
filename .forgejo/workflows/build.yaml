@@ -180,6 +180,14 @@ jobs:
           # ztnet is a Next.js app with no native compilation of its own
           # (ztmkworld is copied as a prebuilt binary per platform), so the
           # arm64 leg builds under QEMU without extra toolchain.
+          # The runner's default builder is the plain `docker` driver, which
+          # refuses multi-platform builds ("Multi-platform build is not
+          # supported for the docker driver"). A docker-container builder can
+          # emit the manifest list; arm64 runs under QEMU (binfmt registered
+          # on the runners).
+          docker buildx create --name ztnet-multiarch --driver docker-container --use >/dev/null
+          docker buildx inspect --bootstrap >/dev/null
+
           BUILD_TAGS=()
           for TAG in "${TAGS[@]}"; do
             BUILD_TAGS+=(-t "${BYPASS}/${IMAGE_REPO}:${TAG}")
