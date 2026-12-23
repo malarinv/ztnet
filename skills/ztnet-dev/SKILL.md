@@ -5,7 +5,10 @@ description: Use for ZTNET (Whiteblossom ZeroTier control plane) work - OIDC gro
 
 # ztnet-dev
 
-Fork of `sinamics/ztnet` at `platform/ztnet` (upstream remote `upstream`).
+Fork of `sinamics/ztnet` (upstream remote `upstream`) checked out here at
+`Deps/ztnet`. The platform deployment (Helm chart, catalog entry, Flux values)
+lives in `platform/ztnet` and consumes this fork's image
+`code-dev.whiteblossom.net/platform/ztnet:<sha>`.
 Stack: Next.js pages router, tRPC + `/api/v1` REST, Prisma, better-auth, biome, Jest.
 
 ## Where things are
@@ -17,7 +20,7 @@ Stack: Next.js pages router, tRPC + `/api/v1` REST, Prisma, better-auth, biome, 
 | OAuth client config | `src/lib/auth.ts` → `buildGenericOAuthPlugin` |
 | Profile user groups (seed) | `prisma/seeds/user-groups.ts` |
 | Network/member REST API | `src/pages/api/v1/network/`, `.../[id]/member/[memberId]/` |
-| Deployment | `chart/`, `flux-values.yaml`, `catalog-info.yaml`, `docs/` |
+| Platform deployment (separate repo) | `platform/ztnet`: `chart/`, `flux-values.yaml`, `catalog-info.yaml` |
 
 ## Rules
 
