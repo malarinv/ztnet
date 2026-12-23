@@ -1,0 +1,15 @@
+# Upstream ztnet history carries two documentation/placeholder values that the
+# generic-api-key rule flags. Both are inherited commits from
+# github.com/sinamics/ztnet, not fork changes:
+#   - docs/docs/Rest Api/Personal/_source/user.yml:105 (sample apiToken)
+#   - docker-compose.yml:59 (NEXTAUTH_SECRET placeholder)
+# They are allowlisted by commit so any NEW finding still fails the scan.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Upstream ztnet example/placeholder values (sinamics/ztnet history)"
+commits = [
+  "de9fbaf144e72a4cce483997a44f9d1fe498cdf2",
+  "e51ecdf6321370e4e4c9c6eca9c0360a1985587a",
+]
