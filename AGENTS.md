@@ -129,3 +129,19 @@ These are requirements, not suggestions. A pull request that breaks one of them 
 - Import from `src` with the `~/` alias.
 - Prefer one shared helper over copies of the same check or serializer.
 - Comments explain why, not what.
+
+## Fork-specific: deployment
+
+This is the Whiteblossom fork of ZTNET. Beyond the upstream rules above:
+
+- The platform deployment lives in `chart/` (Helm, on `whiteblossom-base-chart`),
+  `flux-values.yaml` and `catalog-info.yaml`. Read `docs/index.md` and
+  `docs/roles-and-access.md` first.
+- Authentication is Authelia OIDC only. Group-to-profile mapping is
+  `src/lib/oidcGroupProfiles.ts`, applied from the OAuth callback in
+  `src/lib/auth.ts` (`onSessionCreated`). Do not add a second mapping elsewhere.
+- `npm run test` needs dummy env values:
+  `DATABASE_URL=postgresql://u:p@localhost:5432/db NEXTAUTH_URL=http://localhost:3000 NEXTAUTH_SECRET=dummy`.
+- The platform's own groups/annotations (joinable groups, OIDC profile) are in
+  `catalog-info.yaml`; admin groups are changed by a reviewed directory PR, never
+  from the app.

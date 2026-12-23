@@ -1,0 +1,136 @@
+{{- if .Values.zerotier.enabled }}
+{{- $name := "zerotier" }}
+# The controller's identity (address, planet, member keys) lives in this
+# volume. Losing it changes the address every network is keyed on, so the
+# StatefulSet keeps one stable PVC and never runs two pods on it.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "whiteblossom-base.labels" . | nindent 4 }}
+    app.kubernetes.io/component: zerotier
+spec:
+  serviceName: {{ $name }}
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: zerotier
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: zerotier
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      {{- with .Values.zerotier.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # The authtoken is one Secret for both pods: ztnet presents it as
+      # ZT_SECRET, and the controller must accept exactly that value. The
+      # image generates a random one on first start, so the seed writes the
+      # shared value before the daemon can. It runs every start (idempotent)
+      # because an emptied volume or a rotated Secret must converge, not drift.
+      initContainers:
+        - name: seed-authtoken
+          image: docker.io/library/busybox:1.36
+          command:
+            - sh
+            - -c
+            - |
+              set -eu
+              printf '%s' "$ZT_AUTHTOKEN" > /var/lib/zerotier-one/authtoken.secret
+              chmod 600 /var/lib/zerotier-one/authtoken.secret
+          env:
+            - name: ZT_AUTHTOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: ztnet-web-secrets
+                  key: zerotier-authtoken
+          volumeMounts:
+            - name: zerotier-data
+              mountPath: /var/lib/zerotier-one
+      containers:
+        - name: zerotier
+          image: "{{ .Values.zerotier.image.repository }}:{{ .Values.zerotier.image.tag }}"
+          imagePullPolicy: {{ .Values.zerotier.image.pullPolicy }}
+          env:
+            # Override the image's baked local.conf so the controller's JSON
+            # API is reachable from the ztnet pod (same namespace, pod CIDR)
+            # instead of only from loopback.
+            - name: ZT_OVERRIDE_LOCAL_CONF
+              value: "true"
+            - name: ZT_ALLOW_MANAGEMENT_FROM
+              value: "10.42.0.0/16,10.43.0.0/16"
+          ports:
+            - name: zt-api
+              containerPort: {{ .Values.zerotier.port }}
+              protocol: TCP
+            - name: zt-udp
+              containerPort: {{ .Values.zerotier.port }}
+              protocol: UDP
+          # NET_ADMIN is what the daemon needs to manage its own interface;
+          # the pod does not forward other traffic, so no tun device is
+          # mounted and the container is not privileged.
+          securityContext:
+            capabilities:
+              add: ["NET_ADMIN"]
+          volumeMounts:
+            - name: zerotier-data
+              mountPath: /var/lib/zerotier-one
+          {{- with .Values.zerotier.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+  volumeClaimTemplates:
+    - metadata:
+        name: zerotier-data
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: {{ .Values.zerotier.storage.storageClass }}
+        resources:
+          requests:
+            storage: {{ .Values.zerotier.storage.size }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "whiteblossom-base.labels" . | nindent 4 }}
+    app.kubernetes.io/component: zerotier
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/component: zerotier
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: zt-api
+      port: {{ .Values.zerotier.port }}
+      targetPort: zt-api
+      protocol: TCP
+---
+# Peer traffic (UDP 9993) from the mesh. ztnet itself reaches the controller
+# over the ClusterIP above; this LoadBalancer only lets ZeroTier members
+# (the other nodes on the overlay) talk to the controller directly.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-lb
+  labels:
+    {{- include "whiteblossom-base.labels" . | nindent 4 }}
+    app.kubernetes.io/component: zerotier
+  annotations:
+    kube-vip.io/loadbalancerIPs: {{ .Values.zerotier.loadBalancerIP | quote }}
+spec:
+  type: LoadBalancer
+  selector:
+    app.kubernetes.io/component: zerotier
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: zt-udp
+      port: {{ .Values.zerotier.port }}
+      targetPort: zt-udp
+      protocol: UDP
+{{- end }}

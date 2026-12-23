@@ -1,0 +1,572 @@
+name: Build and Push Docker Image
+
+on:
+  push:
+    branches:
+      - main
+      - development
+    tags:
+      - 'v*'
+  # PR builds produce the ":pr-<N>" image a preview environment pins.
+  # Deliberately NOT on "labeled": the deploy/preview label only opts an
+  # already-built PR in, and the preview manifest references the version
+  # built at synchronize.
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: https://github.com/actions/checkout@v7
+
+      # Previews are opt-in per service. The opt-in is read from the repo's own
+      # files so the runner needs no Backstage API call and there is no second
+      # source of truth. The backstop is a cost optimisation only: Backstage
+      # stays authoritative and rejects bad values with a commit status.
+      #
+      # WHERE it is read from is the security property of this step. On
+      # pull_request the checkout is the PR head, so reading the opt-in out of
+      # the tree would let a pull request authorise itself: the thing being
+      # granted here is secrets.REGISTRY_TOKEN plus a docker push to the shared
+      # registry, and one line in a PR-authored catalog-info.yaml would turn an
+      # untrusted Dockerfile into a published image. The reconciler cannot
+      # catch that - it only stamps a commit status once artifacts are already
+      # in the registry. So a pull_request reads the opt-in from the BASE
+      # branch: fetch it and read the file out of the fetched commit. A base
+      # that cannot be fetched or read is not opted in. On push the checkout is
+      # already the merged content, so it is the correct source.
+      #
+      # Both opt-in paths the reconciler honours are mirrored here (see
+      # plugins/repo-reconciler/src/previewTask.ts): the
+      # whiteblossom.net/preview annotation on the catalog entity, and
+      # preview.enabled in the repo's flux-values.yaml. Honouring only the
+      # first would let a service that opts in through the second get preview
+      # manifests pinned to a 0.0.0-pr-<N>-<sha7> chart this workflow never
+      # publishes.
+      - name: Preview enabled?
+        id: preview
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if ! git fetch --no-tags --depth=1 origin \
+              "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"; then
+              echo "::warning::could not fetch base branch ${BASE_REF}; treating as not opted in"
+              echo "enabled=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            BASE="refs/remotes/origin/${BASE_REF}"
+            catalog_info="$(git show "${BASE}:catalog-info.yaml" 2>/dev/null || true)"
+            flux_values="$(git show "${BASE}:flux-values.yaml" 2>/dev/null || true)"
+          else
+            catalog_info="$(cat catalog-info.yaml 2>/dev/null || true)"
+            flux_values="$(cat flux-values.yaml 2>/dev/null || true)"
+          fi
+
+          # Exact-value matching in both paths, and deliberately not a bare
+          # substring grep: that matched any line CONTAINING the pattern, so a
+          # commented-out `# whiteblossom.net/preview: "enabled"` (the
+          # documented way to opt out) and a value of `"enabled-preview"` both
+          # passed here while the reconciler read them as not opted in. These
+          # patterns anchor the key to the start of the line and the value to
+          # the whole remainder of it, so neither a comment nor a value prefix
+          # can match. yq would parse rather than pattern-match, but the
+          # template's runner is not guaranteed to have it, and a build that
+          # cannot decide its own gate is worse than an anchored match.
+          annotation_enabled() {
+            grep -Eq "^[[:space:]]*[\"']?whiteblossom\.net/preview[\"']?:[[:space:]]*(\"enabled\"|'enabled'|enabled)[[:space:]]*(#.*)?$" <<< "$1"
+          }
+
+          # preview.enabled inside a top-level preview: block, which is what
+          # the reconciler parses. Anchored to that block so an unrelated
+          # `enabled: true` elsewhere in flux-values.yaml cannot opt in.
+          values_enabled() {
+            awk '
+              /^preview:[[:space:]]*($|#)/ { block = 1; next }
+              /^[^[:space:]#]/ { block = 0 }
+              block && /^[[:space:]]+enabled:[[:space:]]*(true|True|TRUE)[[:space:]]*(#.*)?$/ { found = 1 }
+              END { exit(found ? 0 : 1) }
+            ' <<< "$1"
+          }
+
+          if annotation_enabled "$catalog_info"; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          elif values_enabled "$flux_values"; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Every pushing step below carries the same-repository guard. Forgejo
+      # gives a fork pull request no secrets, so the gate alone would let such
+      # a PR through to `docker login` with an empty REGISTRY_TOKEN - a
+      # permanent failure rather than the skip an opted-in fork PR should get.
+      - name: Login to Container Registry
+        if: >-
+          github.event_name != 'pull_request' ||
+          (steps.preview.outputs.enabled == 'true' &&
+          github.event.pull_request.head.repo.full_name == github.repository)
+        run: |
+          echo "${{ secrets.REGISTRY_TOKEN }}" | docker login code-dev.whiteblossom.net \
+            -u "${{ github.actor }}" \
+            --password-stdin || { echo "::error::Registry login failed"; exit 1; }
+
+      - name: Build and push
+        if: >-
+          github.event_name != 'pull_request' ||
+          (steps.preview.outputs.enabled == 'true' &&
+          github.event.pull_request.head.repo.full_name == github.repository)
+        run: |
+          BRANCH="${GITHUB_REF_NAME}"
+          SHA_SHORT="$(echo $GITHUB_SHA | cut -c1-7)"
+          # This workflow is copied verbatim by the scaffolder's fetch step
+          # (copyWithoutTemplating: .forgejo/**) so the scaffolder's own
+          # templating expressions survive the render. The image name is
+          # DERIVED from this repository's name - no hand-edit - and must
+          # match the `code-dev.whiteblossom.net/whiteblossom/<service>` form
+          # used by chart/values.yaml and the `gitea.../project-slug`
+          # annotation.
+          # NB: act_runner regex-extracts template expressions from the whole
+          # run body - comments are not stripped - so do not write an
+          # expression-shaped placeholder here even inside a comment.
+          IMAGE="code-dev.whiteblossom.net/${GITHUB_REPOSITORY_OWNER}/${GITHUB_REPOSITORY##*/}"
+
+          # The canonical host above fronts the registry with a Cloudflare
+          # tunnel whose 100 MB request-body cap rejects the large layers an
+          # upstream-derived image ships, failing the push mid-transfer.
+          # `code.dev.whiteblossom.net` is the traefik-served spelling of the
+          # same Forgejo instance and the same registry storage - a blob pushed
+          # there is served from the canonical host too - so route the push
+          # through it: the manifest still lands in the canonical repository and
+          # every tag stays pullable under the name chart/values.yaml and policy
+          # reference.
+          # `${IMAGE#*/}` is wrong here: it strips only the host, so the owner
+          # segment duplicates and the image lands at
+          # whiteblossom/whiteblossom/<service> while chart/values.yaml pulls
+          # code-dev.whiteblossom.net/whiteblossom/<service> (single prefix).
+          BYPASS="code.dev.whiteblossom.net"
+          IMAGE_REPO="${GITHUB_REPOSITORY_OWNER}/${GITHUB_REPOSITORY##*/}"
+          # The shared instance keeps one credential store, so the same token
+          # authorises the bypass host.
+          echo "${{ secrets.REGISTRY_TOKEN }}" | docker login "${BYPASS}" \
+            -u "${{ github.actor }}" \
+            --password-stdin || { echo "::error::Registry login on ${BYPASS} failed"; exit 1; }
+
+          # GITHUB_REF_NAME on a pull_request run is the bare PR number, not
+          # the branch name and not refs/pull/N/head, so it cannot be used as a
+          # tag there: publishing it would accumulate :12, :13, ... on the
+          # shared registry and push every fork's rebuild on top of one number.
+          # A PR publishes exactly the tags its preview pins - :pr-<N> and the
+          # short head sha, which is also what the 0.0.0-pr-<N>-<sha7> chart
+          # version and its appVersion resolve to.
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            TAGS=("pr-${{ github.event.pull_request.number }}" "${SHA_SHORT}")
+            LINEAGE="pr-${{ github.event.pull_request.number }}"
+          else
+            TAGS=("${BRANCH}" "${SHA_SHORT}")
+            LINEAGE="${BRANCH}"
+          fi
+
+          # Multi-arch: the cluster mixes amd64 and arm64 nodes, so a
+          # single-arch image dies with `exec format error` on the other half.
+          # buildx publishes a manifest list, one tag per architecture, in a
+          # single --push (policy: supply-chain.workflow.docker-build-single-arch).
+          # ztnet is a Next.js app with no native compilation of its own
+          # (ztmkworld is copied as a prebuilt binary per platform), so the
+          # arm64 leg builds under QEMU without extra toolchain.
+          BUILD_TAGS=()
+          for TAG in "${TAGS[@]}"; do
+            BUILD_TAGS+=(-t "${BYPASS}/${IMAGE_REPO}:${TAG}")
+          done
+
+          # Build and push with multiple tags. `whiteblossom.net/lineage`
+          # records which pipeline built the image; `whiteblossom.net/source-repo`
+          # carries the canonical owner/repo, which stays stable across the
+          # code-dev and code.dev spellings of the same Forgejo instance that
+          # org.opencontainers.image.source resolves to whichever hostname the
+          # runner happened to reach.
+          #
+          # The push goes to BYPASS (see above): the canonical host's tunnel
+          # caps request bodies and rejects large layers mid-transfer.
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --label "whiteblossom.net/lineage=${LINEAGE}" \
+            --label "whiteblossom.net/source-repo=${GITHUB_REPOSITORY}" \
+            "${BUILD_TAGS[@]}" .
+
+          # These floating tags (`:development`, `:main`, `:pr-<N>`) are published
+          # for DISCOVERY only - `docker pull <image>:development` to inspect the
+          # newest build of a lineage. Nothing deploys from them: the chart
+          # template resolves `.Values.image.tag | default .Chart.AppVersion`,
+          # appVersion is the commit sha, and policy/helm.rego denies a
+          # non-empty `image.tag`. That is what keeps a moved tag harmless - do
+          # not "simplify" a manifest into referencing one.
+
+  # ---- The chart publish (ordered off the image build) ----
+  # Ordering, not organisation. This job's appVersion names the image tag the build
+  # job above produces, and the chart push is what triggers the deploy, so the chart
+  # must never land before that image exists: Flux would record a revision whose
+  # manifest cannot be pulled, and the app would sit in ImagePullBackOff until the
+  # next commit, because a later image push re-triggers nothing.
+  #
+  # Forgejo does not support the `workflow_run` event (upstream issue #7722), so the
+  # two jobs cannot be chained across files. `needs:` inside one file is the only
+  # ordering available and needs no reusable-workflow boundary: one-file jobs share
+  # the repository context directly, so no `secrets: inherit` is required.
+  #
+  # This is the payload of the standalone publish-chart.yaml that used to sit beside
+  # this file with the same triggers and a `paths:` filter. It ran independently and,
+  # being a one-minute job against a multi-minute docker build, it usually landed
+  # first. That file is gone; the job below is its payload, unchanged apart from the
+  # ordering and the replacemen of its trigger filter with a runtime step.
+  #
+  # The `paths:` filter is gone from the trigger on purpose: it filtered which commit
+  # ran the chart job, but the ORDERING need is per-run, not per-commit. Triggering
+  # both jobs off one push and gating the publish on `chartscope` below keeps the
+  # monorepo behaviour - a change that never touches the chart still does not mint a
+  # new chart version - while making the ordering a compile-time fact.
+  publish-chart:
+    needs: [build]
+
+    env:
+      # Paths whose change must republish the chart: the chart directory itself,
+      # plus every path that decides what the image contains. This chart's
+      # appVersion IS the deployed image tag, so an image-only change must
+      # republish the chart too or the HelmRelease stays pinned to the previous,
+      # now-unbuildable image. (Measured and documented in music-sync's
+      # equivalent filter: a Dockerfile-only fix shipped an image while the
+      # chart kept appVersion at the old commit and the release never recovered.)
+      # The workflow file is included so a change to these pathspecs is exercised
+      # by the very job that reads them.
+      CHART_PATHS: chart Dockerfile prisma src docs .forgejo/workflows/build.yaml
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: https://github.com/actions/checkout@v7
+        with:
+          # The base version is read from the repo's own release tags, and
+          # actions/checkout defaults to a shallow, untagged fetch, so a
+          # default checkout silently yields an empty tag list and every
+          # build reverts to base 0.1.0.
+          fetch-depth: 0
+
+      # Same opt-in gate as build.yaml, and it must stay in lockstep: a PR
+      # chart for a repo that builds no image is half the CI spend the gate
+      # exists to avoid, and a chart that can never resolve. Read the source
+      # (base branch on pull_request, checkout on push), the exact-value
+      # matching and the same-repository guard from that file - the security
+      # reasoning for each is written out there.
+      - name: Preview enabled?
+        id: preview
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if ! git fetch --no-tags --depth=1 origin \
+              "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"; then
+              echo "::warning::could not fetch base branch ${BASE_REF}; treating as not opted in"
+              echo "enabled=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            BASE="refs/remotes/origin/${BASE_REF}"
+            catalog_info="$(git show "${BASE}:catalog-info.yaml" 2>/dev/null || true)"
+            flux_values="$(git show "${BASE}:flux-values.yaml" 2>/dev/null || true)"
+          else
+            catalog_info="$(cat catalog-info.yaml 2>/dev/null || true)"
+            flux_values="$(cat flux-values.yaml 2>/dev/null || true)"
+          fi
+
+          # Exact-value match: a commented-out
+          # `# whiteblossom.net/preview: "enabled"` and a value of
+          # `"enabled-preview"` are both read by the reconciler as not opted in,
+          # so a substring grep that passes them would have this workflow
+          # publish for a service the reconciler refuses. Anchored rather than
+          # yq-parsed: the template's runner is not guaranteed to have yq.
+          annotation_enabled() {
+            grep -Eq "^[[:space:]]*[\"']?whiteblossom\.net/preview[\"']?:[[:space:]]*(\"enabled\"|'enabled'|enabled)[[:space:]]*(#.*)?$" <<< "$1"
+          }
+
+          # preview.enabled inside a top-level preview: block - the second
+          # opt-in path the reconciler honours via its flux-values schema.
+          values_enabled() {
+            awk '
+              /^preview:[[:space:]]*($|#)/ { block = 1; next }
+              /^[^[:space:]#]/ { block = 0 }
+              block && /^[[:space:]]+enabled:[[:space:]]*(true|True|TRUE)[[:space:]]*(#.*)?$/ { found = 1 }
+              END { exit(found ? 0 : 1) }
+            ' <<< "$1"
+          }
+
+          if annotation_enabled "$catalog_info"; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          elif values_enabled "$flux_values"; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The runner image is not guaranteed to carry helm or yq, and the steps
+      # below call both without an installer. Every workflow generated from this
+      # skeleton needs them, so they are installed here rather than left to each
+      # repo to rediscover.
+      #
+      # mise-action installs the versions the repo declares in its own
+      # mise.toml and caches them, so the runner matches local development and
+      # the second run on a given runner is close to free. install_args keeps it
+      # to the two tools this job uses.
+      #
+      # That only works because this skeleton ships a mise.toml declaring both.
+      # If either tool is dropped from it, mise-action installs nothing and this
+      # step's self-check fails here rather than three steps later with
+      # "command not found".
+      #
+      # The guard matches the steps that consume the tooling: mise install reads
+      # mise.toml out of the checked-out tree, so on a fork pull_request that
+      # file belongs to whoever opened the PR. Every step needing helm is
+      # skipped on such a PR anyway, so skipping the install loses nothing.
+      # Replaces the old `paths:` trigger filter. Both jobs fire off one push;
+      # this decides whether the chart half does anything, so a change that never
+      # touches charts/ does not mint a new chart version.
+      - name: Decide whether this change touches the chart
+        id: chartscope
+        if: >-
+          github.event_name != 'pull_request' ||
+          (steps.preview.outputs.enabled == 'true' &&
+          github.event.pull_request.head.repo.full_name == github.repository)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+          CHART_DIR: ${{ env.CHART_DIR }}
+        run: |
+          set -uo pipefail
+          # Initialised up front so `set -u` cannot trip on a branch that neither
+          # assigns nor needs it.
+          BASE=""
+          # A tag is a release: it publishes the chart, filter or no filter.
+          if echo "${GITHUB_REF_NAME:-}" | grep -q '^v[0-9]'; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # On a push, diff the WHOLE pushed range, not just the tip. A
+          # fast-forward merge can land several commits at once, and the tip may
+          # be docs-only while an earlier commit changed the plugin or chart -
+          # diffing HEAD^ then silently skips the chart publish and the
+          # HelmRelease stays on the previous image. `before` is the previous
+          # branch head from the event payload; a shallow clone may not have it,
+          # so fetch that one commit and fall back to HEAD^ if the server refuses.
+          if [ "${EVENT_NAME:-}" = "push" ] \
+            && [ -n "${BEFORE_SHA:-}" ] \
+            && ! echo "$BEFORE_SHA" | grep -q '^0*$' \
+            && { git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null \
+              || git fetch --no-tags --depth=1 origin "$BEFORE_SHA" 2>/dev/null; } \
+            && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+            BASE="$BEFORE_SHA"
+          elif git rev-parse HEAD^ >/dev/null 2>&1; then
+            BASE="HEAD^"
+          else
+            git fetch --no-tags --depth=2 origin "${GITHUB_SHA:-HEAD}" || true
+            BASE="$(git rev-parse HEAD^ 2>/dev/null || echo)"
+          fi
+          if [ -z "$BASE" ]; then
+            echo "::warning::no parent commit to diff; treating the chart as changed"
+            echo "changed=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # A pull request diffs its head against the base branch, which the preview
+          # step above already fetched. A push diffs against the previous head.
+          if [ "${EVENT_NAME:-}" = "pull_request" ]; then
+            FROM="origin/${BASE_REF:-}"
+          else
+            FROM="$BASE"
+          fi
+          # The paths that must republish the chart. ${CHART_PATHS} is a single
+          # space-separated list of pathspecs, deliberately broader than the chart
+          # directory: this chart's appVersion IS the deployed image tag, so an
+          # image-only change must republish the chart too or the HelmRelease stays
+          # pinned to the previous, unbuildable image. (Measured: a Dockerfile-only
+          # fix shipped an image while the chart kept appVersion at the old commit
+          # and the release could never recover - see music-sync's equivalent filter.)
+          if git diff --name-only "$FROM" HEAD -- ${CHART_PATHS} | grep -q .; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::no change under ${CHART_PATHS}; skipping chart publish"
+          fi
+
+      - name: Install Tooling via Mise
+        if: >-
+          github.event_name != 'pull_request' ||
+          (steps.preview.outputs.enabled == 'true' &&
+          github.event.pull_request.head.repo.full_name == github.repository)
+        # Pinned to an immutable commit, not `@v4` or `@main`: both resolve to
+        # whatever upstream pushes next, which is a third party's ability to
+        # change what runs inside this repository's CI with no change here.
+        # Every tag of this action is `runs: using: node24`, and the runners
+        # already execute node24 actions (actions/checkout@v4 is one).
+        uses: https://github.com/jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7
+        with:
+          install_args: helm yq
+          version: 2026.10.18
+          github_token: ''
+          persist_github_token: false
+          cache: true
+
+      # Self-check, so a no-op install fails here where the log says why.
+      - name: Verify tooling
+        if: >-
+          github.event_name != 'pull_request' ||
+          (steps.preview.outputs.enabled == 'true' &&
+          github.event.pull_request.head.repo.full_name == github.repository)
+        run: |
+          set -e
+          export PATH="$HOME/.local/bin:$PATH"
+          # `mise exec` resolves the tool itself: mise-action is a `uses:`
+          # step and this runner never applies the GITHUB_PATH it writes.
+          mise exec -- helm version --short
+          mise exec -- yq --version
+
+      # Forgejo gives a fork pull request no secrets, so the gate alone would
+      # walk such a PR into `helm registry login` with an empty token - a
+      # permanent failure instead of the skip it should get.
+
+      - name: Determine chart version
+        id: version
+        if: >-
+          (github.event_name != 'pull_request' ||
+          (steps.preview.outputs.enabled == 'true' &&
+          github.event.pull_request.head.repo.full_name == github.repository)) &&
+          steps.chartscope.outputs.changed == 'true'
+        run: |
+          BRANCH="${GITHUB_REF_NAME}"
+          SHA_SHORT="$(echo $GITHUB_SHA | cut -c1-7)"
+          # The base is the next minor after the highest release tag, so a
+          # prerelease version names the release it is working toward: with
+          # v1.4.2 tagged, development builds read 1.5.0-dev.<run>.sha.<sha7>
+          # and tagging v1.5.0 moves the next build to 1.6.0-*. The minor is
+          # bumped rather than the patch so a dev artifact never implies a
+          # patch release is imminent. `--sort=-v:refname` is git's own
+          # version sort, so v1.10.0 ranks above v1.9.0. The checkout has
+          # already fetched tags, so this needs no API call and no new secret.
+          LATEST_TAG=$(git tag --list 'v[0-9]*' --sort=-v:refname | head -n1)
+          if [ -z "${LATEST_TAG}" ]; then
+            BASE="0.1.0"
+          else
+            BASE=$(echo "${LATEST_TAG#v}" | awk -F. '{printf "%d.%d.%d", $1, $2+1, 0}')
+          fi
+          # Prerelease identifiers are dot-separated with no inner hyphen, and
+          # the sha is never build metadata. Both are load-bearing: a hyphen
+          # fuses the run number and sha into one alphanumeric identifier, so
+          # "10-sha" sorts below "2-sha" as a string and dev stops advancing;
+          # '+sha.x' lands in build metadata, which semver ignores for
+          # precedence, so two builds collide on one OCI tag.
+          if echo "${BRANCH}" | grep -q '^v[0-9]'; then
+            VERSION="${BRANCH#v}"
+          elif [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            # Per-PR chart a preview environment pins exactly. `pr` sorts
+            # below `rc` and below the release, so a preview chart can never
+            # collide with a branch chart or a release.
+            VERSION="${BASE}-pr.${{ github.event.pull_request.number }}.sha.g${SHA_SHORT}"
+          elif [ "${BRANCH}" = "development" ]; then
+            VERSION="${BASE}-dev.${GITHUB_RUN_NUMBER}.sha.g${SHA_SHORT}"
+          elif [ "${BRANCH}" = "main" ]; then
+            VERSION="${BASE}-rc.${GITHUB_RUN_NUMBER}.sha.g${SHA_SHORT}"
+          else
+            VERSION="${BASE}-dev.${GITHUB_RUN_NUMBER}.sha.g${SHA_SHORT}"
+          fi
+          # The deployed image tag resolves through the chart's appVersion, so
+          # this keeps `chart 1.5.0-dev.2.sha.aaa1111` and `image aaa1111`
+          # describing one build.
+          APP_VERSION="${SHA_SHORT}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "appVersion=${APP_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Login to Container Registry
+        if: >-
+          (github.event_name != 'pull_request' ||
+          (steps.preview.outputs.enabled == 'true' &&
+          github.event.pull_request.head.repo.full_name == github.repository)) &&
+          steps.chartscope.outputs.changed == 'true'
+        run: |
+          set -e
+          export PATH="$HOME/.local/bin:$PATH"
+          # `mise exec` resolves the tool itself: mise-action is a `uses:`
+          # step and this runner never applies the GITHUB_PATH it writes.
+          echo "${{ secrets.REGISTRY_TOKEN }}" | mise exec -- helm registry login \
+            code-dev.whiteblossom.net \
+            -u "${{ github.actor }}" \
+            --password-stdin
+
+      - name: Update Chart.yaml version + appVersion
+        working-directory: chart
+        if: >-
+          (github.event_name != 'pull_request' ||
+          (steps.preview.outputs.enabled == 'true' &&
+          github.event.pull_request.head.repo.full_name == github.repository)) &&
+          steps.chartscope.outputs.changed == 'true'
+        run: |
+          set -e
+          export PATH="$HOME/.local/bin:$PATH"
+          # `mise exec` resolves the tool itself: mise-action is a `uses:`
+          # step and this runner never applies the GITHUB_PATH it writes.
+          mise exec -- yq -i ".version = \"${{ steps.version.outputs.version }}\"" Chart.yaml
+          mise exec -- yq -i ".appVersion = \"${{ steps.version.outputs.appVersion }}\"" Chart.yaml
+          # Provenance, so the chart and the image it points at cannot disagree
+          # about which build they are. `source-repo` is the canonical
+          # owner/repo rather than a URL: org.opencontainers.image.source records
+          # whichever Forgejo hostname the runner reached, and
+          # code-dev/code.dev are the same instance.
+          mise exec -- yq -i ".annotations[\"org.opencontainers.image.revision\"] = \"${GITHUB_SHA}\"" Chart.yaml
+          mise exec -- yq -i ".annotations[\"org.opencontainers.image.source\"] = \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}\"" Chart.yaml
+          mise exec -- yq -i ".annotations[\"whiteblossom.net/lineage\"] = \"${GITHUB_REF_NAME}\"" Chart.yaml
+          mise exec -- yq -i ".annotations[\"whiteblossom.net/source-repo\"] = \"${GITHUB_REPOSITORY}\"" Chart.yaml
+
+      - name: Build chart dependencies
+        working-directory: chart
+        if: >-
+          (github.event_name != 'pull_request' ||
+          (steps.preview.outputs.enabled == 'true' &&
+          github.event.pull_request.head.repo.full_name == github.repository)) &&
+          steps.chartscope.outputs.changed == 'true'
+        run: |
+          set -e
+          export PATH="$HOME/.local/bin:$PATH"
+          # `mise exec` resolves the tool itself: mise-action is a `uses:`
+          # step and this runner never applies the GITHUB_PATH it writes.
+          mise exec -- helm dependency build .
+
+      - name: Package and push chart
+        working-directory: chart
+        if: >-
+          (github.event_name != 'pull_request' ||
+          (steps.preview.outputs.enabled == 'true' &&
+          github.event.pull_request.head.repo.full_name == github.repository)) &&
+          steps.chartscope.outputs.changed == 'true'
+        run: |
+          set -e
+          export PATH="$HOME/.local/bin:$PATH"
+          # `mise exec` resolves the tool itself: mise-action is a `uses:`
+          # step and this runner never applies the GITHUB_PATH it writes.
+          # The shared chart repository. It must match the `repository` the
+          # generated chart depends on AND the OCIRepository the reconciler
+          # generates (`oci://.../whiteblossom/charts/<chart>`). A per-repo
+          # path here publishes where Flux never looks, and the app never
+          # deploys.
+          REGISTRY="code-dev.whiteblossom.net/${GITHUB_REPOSITORY_OWNER}/charts"
+          # From Chart.yaml, not the repo name: `helm package` names the
+          # artifact <chart-name>-<version>.tgz, so deriving the filename
+          # from the repo name only works while the two happen to match.
+          CHART_NAME="$(mise exec -- yq -r '.name' Chart.yaml)"
+          mise exec -- helm package . \
+            --version "${{ steps.version.outputs.version }}" \
+            --app-version "${{ steps.version.outputs.appVersion }}"
+          mise exec -- helm push "${CHART_NAME}-${{ steps.version.outputs.version }}.tgz" \
+            "oci://${REGISTRY}"

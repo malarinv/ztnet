@@ -1,0 +1,68 @@
+# Environment-specific values read by the repo-reconciler from the repo root.
+# A Helm `env` list is replaced, not merged, so this carries the WHOLE list -
+# including every entry that also exists in chart/values.yaml.
+image:
+  repository: code-dev.whiteblossom.net/whiteblossom/ztnet
+
+env:
+  - name: NEXTAUTH_URL
+    value: https://ztnet.dev.whiteblossom.net
+  - name: NEXTAUTH_SECRET
+    valueFrom:
+      secretKeyRef:
+        name: ztnet-web-secrets
+        key: auth-secret
+  - name: POSTGRES_HOST
+    valueFrom:
+      secretKeyRef:
+        name: ztnet-postgres-app
+        key: host
+  - name: POSTGRES_PORT
+    valueFrom:
+      secretKeyRef:
+        name: ztnet-postgres-app
+        key: port
+  - name: POSTGRES_USER
+    valueFrom:
+      secretKeyRef:
+        name: ztnet-postgres-app
+        key: username
+  - name: POSTGRES_PASSWORD
+    valueFrom:
+      secretKeyRef:
+        name: ztnet-postgres-app
+        key: password
+  - name: POSTGRES_DB
+    valueFrom:
+      secretKeyRef:
+        name: ztnet-postgres-app
+        key: dbname
+  - name: DATABASE_URL
+    value: "postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(POSTGRES_DB)?schema=public"
+  - name: ZT_ADDR
+    value: http://zerotier:9993
+  - name: ZT_SECRET
+    valueFrom:
+      secretKeyRef:
+        name: ztnet-web-secrets
+        key: zerotier-authtoken
+  - name: OAUTH_ID
+    valueFrom:
+      secretKeyRef:
+        name: ztnet-web-secrets
+        key: oidc-client-id
+  - name: OAUTH_SECRET
+    valueFrom:
+      secretKeyRef:
+        name: ztnet-web-secrets
+        key: oidc-client-secret
+  - name: OAUTH_WELLKNOWN
+    value: https://authelia.dev.whiteblossom.net/.well-known/openid-configuration
+  - name: OAUTH_SCOPE
+    value: openid profile email groups
+  - name: OAUTH_EXCLUSIVE_LOGIN
+    value: "true"
+  - name: OAUTH_ALLOW_NEW_USERS
+    value: "true"
+  - name: OAUTH_ALLOW_DANGEROUS_EMAIL_LINKING
+    value: "false"

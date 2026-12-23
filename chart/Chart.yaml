@@ -1,0 +1,15 @@
+apiVersion: v2
+name: ztnet
+description: ZTNET - ZeroTier controller web UI with OIDC directory profiles
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+sources:
+  - https://code-dev.whiteblossom.net/whiteblossom/ztnet
+annotations:
+  org.opencontainers.image.source: https://code-dev.whiteblossom.net/whiteblossom/ztnet
+  whiteblossom.net/source-repo: whiteblossom/ztnet
+dependencies:
+  - name: whiteblossom-base-chart
+    version: "^1.6.0"
+    repository: oci://code-dev.whiteblossom.net/whiteblossom/charts

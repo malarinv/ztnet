@@ -1,0 +1,46 @@
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: ztnet
+  description: ZTNET - ZeroTier controller web UI with OIDC directory profiles
+  annotations:
+    gitea.whiteblossom.xyz/project-slug: whiteblossom/ztnet
+    github.com/project-slug: whiteblossom/ztnet
+    backstage.io/kubernetes-id: ztnet
+    backstage.io/kubernetes-namespace: ztnet
+    backstage.io/kubernetes-label-selector: app.kubernetes.io/instance=ztnet
+    backstage.io/flux-chart-path: ./chart
+    backstage.io/techdocs-ref: dir:.
+    backstage.io/environments: development
+    # Private address space: ztnet talks to the in-cluster ZeroTier
+    # controller and serves the LAN/overlay. The OAuth redirect is a
+    # top-level navigation, so PNA does not apply.
+    whiteblossom.net/ingress-type: traefik
+    whiteblossom.net/subdomain: ztnet
+    # Confidential client with claims_policy: legacy, so the id_token and
+    # userinfo carry `groups` for ZTNET_OIDC_GROUP_MAP.
+    backstage.io/auth-oidc: "true"
+    backstage.io/auth-oidc-callback: https://ztnet.dev.whiteblossom.net/api/auth/callback/oauth
+    backstage.io/auth-oidc-scopes: openid,profile,email,groups
+    whiteblossom.net/oidc-profile: confidential-web
+    # Self-serve: a user may request these from the onboarding portal.
+    # ztnet_admin is never joinable (policy rejects *_admin).
+    whiteblossom.net/joinable-groups: ztnet_operator, ztnet_user
+    # OIDC pair is reconciler-minted; the rest are operator-seeded in OpenBao
+    # kv/apps/ztnet/web.
+    backstage.io/secrets: "web/oidc-client-id:oidc.clientId,web/oidc-client-secret:oidc.clientSecret,web/nextauth-secret:auth.secret,web/zerotier-authtoken:zerotier.authtoken"
+  tags:
+    - flux
+    - kubernetes
+    - networking
+    - zerotier
+spec:
+  type: service
+  artifacts:
+    - container-image
+    - helm-chart
+  lifecycle: production
+  owner: platform-team
+  system: whiteblossom
+  dependsOn:
+    - component:default/whiteblossom-base-chart

@@ -44,3 +44,7 @@ zeronsd.sh*
 
 # Claude
 .claude/
+# Helm: the base chart is vendored for local rendering (helm dependency build
+# needs the private registry). CI pulls it from oci://.../whiteblossom/charts.
+/chart/charts/
+/chart/*.tgz

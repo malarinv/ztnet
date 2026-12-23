@@ -1,0 +1,151 @@
+# ztnet: the ZeroTier control plane.
+#
+# One namespace holds three things: the ztnet web app (this base-chart
+# workload), the ZeroTier controller it talks to, and the Postgres both need.
+# The controller keeps ZeroTier's identity in its volume, so it is a
+# StatefulSet pinned to one region - moving it would change the planet/address
+# the whole mesh knows.
+
+workloadKind: Deployment
+replicaCount: 1
+
+image:
+  repository: code-dev.whiteblossom.net/whiteblossom/ztnet
+  # Empty on purpose: publish-chart sets appVersion to the commit sha and the
+  # base chart resolves `.Values.image.tag | default .Chart.AppVersion`.
+  tag: ""
+  pullPolicy: Always
+
+service:
+  type: ClusterIP
+  port: 3000
+
+podLabels:
+  app.kubernetes.io/tier: web
+
+ingress:
+  enabled: true
+  type: traefik
+  hosts:
+    - host: ztnet.dev.whiteblossom.net
+      paths:
+        - path: /
+          pathType: Prefix
+
+resources:
+  limits:
+    cpu: "2"
+    memory: 2Gi
+  requests:
+    cpu: 200m
+    memory: 512Mi
+
+probePath: /
+
+# init-db.sh (the image entrypoint) runs prisma migrate + seed before starting
+# Next.js; a 60s startup window covers the first migration on a fresh database.
+startupProbe:
+  httpGet:
+    path: /
+    port: http
+  failureThreshold: 60
+  periodSeconds: 5
+
+env:
+  - name: NEXTAUTH_URL
+    value: https://ztnet.dev.whiteblossom.net
+  - name: NEXTAUTH_SECRET
+    valueFrom:
+      secretKeyRef:
+        name: ztnet-web-secrets
+        key: auth-secret
+  - name: POSTGRES_HOST
+    valueFrom:
+      secretKeyRef:
+        name: ztnet-postgres-app
+        key: host
+  - name: POSTGRES_PORT
+    valueFrom:
+      secretKeyRef:
+        name: ztnet-postgres-app
+        key: port
+  - name: POSTGRES_USER
+    valueFrom:
+      secretKeyRef:
+        name: ztnet-postgres-app
+        key: username
+  - name: POSTGRES_PASSWORD
+    valueFrom:
+      secretKeyRef:
+        name: ztnet-postgres-app
+        key: password
+  - name: POSTGRES_DB
+    valueFrom:
+      secretKeyRef:
+        name: ztnet-postgres-app
+        key: dbname
+  - name: DATABASE_URL
+    value: "postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(POSTGRES_DB)?schema=public"
+  - name: ZT_ADDR
+    value: http://zerotier:9993
+  # The controller's authtoken, shared through one Secret so ztnet and
+  # zerotier can never disagree. Seeded once by the operator in OpenBao
+  # (kv/apps/ztnet/web, key zerotier-authtoken).
+  - name: ZT_SECRET
+    valueFrom:
+      secretKeyRef:
+        name: ztnet-web-secrets
+        key: zerotier-authtoken
+  - name: OAUTH_ID
+    valueFrom:
+      secretKeyRef:
+        name: ztnet-web-secrets
+        key: oidc-client-id
+  - name: OAUTH_SECRET
+    valueFrom:
+      secretKeyRef:
+        name: ztnet-web-secrets
+        key: oidc-client-secret
+  - name: OAUTH_WELLKNOWN
+    value: https://authelia.dev.whiteblossom.net/.well-known/openid-configuration
+  - name: OAUTH_SCOPE
+    value: openid profile email groups
+  - name: OAUTH_EXCLUSIVE_LOGIN
+    value: "true"
+  - name: OAUTH_ALLOW_NEW_USERS
+    value: "true"
+  - name: OAUTH_ALLOW_DANGEROUS_EMAIL_LINKING
+    value: "false"
+
+# The ZeroTier controller. Upstream compose runs it as a sibling container
+# sharing /var/lib/zerotier-one with the app; here the authtoken is a Secret
+# and the identity is the StatefulSet's own volume.
+zerotier:
+  enabled: true
+  image:
+    repository: docker.io/zyclonite/zerotier
+    tag: "1.14.2"
+    pullPolicy: IfNotPresent
+  # Exposed on the ZeroTier overlay for mesh members. Pick the address with
+  # `kubectl get svc -A -o wide | grep 172.28` before deploying.
+  loadBalancerIP: 172.28.60.20
+  port: 9993
+  storage:
+    size: 1Gi
+    storageClass: local-path
+  resources:
+    limits:
+      memory: 512Mi
+    requests:
+      cpu: 100m
+      memory: 128Mi
+  nodeSelector:
+    topology.k8s.whiteblossom.net/region: hyderabad
+
+# Postgres via CloudNativePG, same shape as home-assistant's chart.
+cnpg:
+  enabled: true
+  instances: 1
+  storageSize: 2Gi
+  walStorageSize: 1Gi
+  storageClass: local-path

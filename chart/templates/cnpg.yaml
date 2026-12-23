@@ -1,0 +1,22 @@
+{{- if .Values.cnpg.enabled }}
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ include "whiteblossom-base.fullname" . }}-postgres
+  labels:
+    {{- include "whiteblossom-base.labels" . | nindent 4 }}
+spec:
+  instances: {{ .Values.cnpg.instances | default 1 }}
+  nodeMaintenanceWindow:
+    reusePVC: true
+  storage:
+    size: {{ .Values.cnpg.storageSize | default "2Gi" }}
+    storageClass: {{ .Values.cnpg.storageClass | default "local-path" }}
+  walStorage:
+    size: {{ .Values.cnpg.walStorageSize | default "1Gi" }}
+    storageClass: {{ .Values.cnpg.storageClass | default "local-path" }}
+  bootstrap:
+    initdb:
+      database: ztnet
+      owner: ztnet
+{{- end }}

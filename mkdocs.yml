@@ -1,0 +1,9 @@
+site_name: 'ztnet'
+site_description: 'ZTNET fork: ZeroTier control plane with OIDC directory profiles'
+
+plugins:
+  - techdocs-core
+
+nav:
+  - Overview: index.md
+  - Roles & Access: roles-and-access.md
