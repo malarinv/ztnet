@@ -16,6 +16,7 @@ import { sendMailWithTemplate } from "~/utils/mail";
 import { MailTemplateKey } from "~/utils/enums";
 import { parse } from "cookie";
 import { randomBytes } from "crypto";
+import { groupsForAccount, resolveProfile } from "~/lib/oidcGroupProfiles";
 
 const MAX_FAILED_ATTEMPTS = 5;
 const COOLDOWN_PERIOD = 1 * 60 * 1000; // 1 minute
@@ -121,6 +122,11 @@ function buildGenericOAuthPlugin() {
 					tokenUrl: process.env.OAUTH_ACCESS_TOKEN_URL || undefined,
 					userInfoUrl: process.env.OAUTH_USER_INFO || undefined,
 					scopes: parseOAuthScopes(),
+					// Authelia's platform client is registered with
+					// token_endpoint_auth_method: client_secret_basic. better-auth
+					// defaults to posting the secret in the body, which Authelia
+					// rejects with invalid_client.
+					tokenEndpointAuth: { method: "client_secret_basic" },
 					// PKCE was enforced under next-auth (`checks: ["state","pkce"]`).
 					// Kept explicit so the contract does not depend on better-auth's
 					// default (off before 1.7, on since).
@@ -316,6 +322,50 @@ function getIpFromHeaders(headers: Headers | null | undefined): string {
 	return ip.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/)?.[1] || ip;
 }
 
+// Applies the directory profile to a user who just completed an OAuth login.
+// `role`/`userGroupId` are `input: false` in the user schema, so they can only
+// be written here through Prisma, never through mapProfileToUser.
+async function applyOidcProfile(userId: string): Promise<void> {
+	const account = await prisma.account.findFirst({
+		where: { userId, providerId: OAUTH_PROVIDER_ID },
+		select: { idToken: true, accessToken: true },
+	});
+	if (!account) return;
+
+	const groups = await groupsForAccount(account, {
+		userInfoUrl: process.env.OAUTH_USER_INFO,
+		wellKnownUrl: process.env.OAUTH_WELLKNOWN,
+	});
+	const profile = resolveProfile(groups);
+	if (!profile) return;
+
+	const group = await prisma.userGroup.findFirst({ where: { name: profile } });
+	if (!group) {
+		console.warn(`oidc-profile: group ${profile} does not exist, keeping current`);
+		return;
+	}
+
+	const current = await prisma.user.findUnique({
+		where: { id: userId },
+		select: { role: true, userGroupId: true },
+	});
+
+	let role: "ADMIN" | "USER" = profile === "ztnet_admin" ? "ADMIN" : "USER";
+	// Never leave the instance adminless: the bootstrap login has no admin
+	// group yet, and the first user must still be able to configure ztnet.
+	if (role !== "ADMIN" && (await prisma.user.count({ where: { role: "ADMIN" } })) === 0) {
+		role = "ADMIN";
+	}
+
+	if (current?.role === role && current?.userGroupId === group.id) return;
+
+	await prisma.user.update({
+		where: { id: userId },
+		data: { userGroupId: group.id, role },
+	});
+	console.info(`oidc-profile: user=${userId} profile=${profile}`);
+}
+
 // Runs for every newly-created session (email sign-in AND OAuth callback). This is
 // where we enforce the active/expiry rules and persist device + login bookkeeping.
 // Exported for unit testing — the production wiring is via `databaseHooks.session.create.before`.
@@ -354,6 +404,13 @@ export async function onSessionCreated(
 			code: "account-expired",
 			message: "account-expired",
 		});
+	}
+
+	// Directory-driven profile. Only on the OAuth callback: credential logins
+	// carry no provider groups. A no-match login keeps the current profile so a
+	// directory edit can never lock a user out.
+	if (typeof ctx?.path === "string" && ctx.path.startsWith("/callback/")) {
+		await applyOidcProfile(userId);
 	}
 
 	// Reset failed login attempts + update lastLogin

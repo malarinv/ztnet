@@ -119,6 +119,10 @@ See [OAuth](/authentication/oauth) for more information.
   - Description: If set to `true`, new users can register via OAuth. If set to `false`, only existing users can log in via OAuth. This setting works independently of the general registration setting and is particularly useful when `OAUTH_EXCLUSIVE_LOGIN` is enabled.
   - Default: `true`.
 
+- `ZTNET_OIDC_GROUP_MAP`
+  - Description: JSON object mapping a ztnet profile to the OIDC `groups` (directory groups) that grant it. On every OAuth login the highest matching profile is applied to the user: `ztnet_admin` sets the instance `ADMIN` role and the `ztnet_admin` user group, `ztnet_operator`/`ztnet_user` set `USER` and the matching group (their network quota). A login whose groups match nothing keeps the user's current profile, and the last remaining admin is never demoted. The groups are read from the id_token, falling back to the userinfo endpoint. Invalid JSON is ignored with a warning and the default map is used. The user groups themselves must exist (they are seeded on startup).
+  - Default: `{"ztnet_admin":["ztnet_admin","app_admin"],"ztnet_operator":["ztnet_operator","platform-team","core-team","security-team","app-team"],"ztnet_user":["ztnet_user","app_users","media_users"]}`.
+
 ## NEXTAUTH Configuration
 For more information on NEXTAUTH environment variables, see [NEXTAUTH Environment Variables](https://next-auth.js.org/configuration/options#environment-variables).
 

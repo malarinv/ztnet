@@ -316,3 +316,94 @@ describe("OAuth callback gating through the real Better Auth handler", () => {
 		expect(tables.get("session") ?? []).toHaveLength(0);
 	});
 });
+
+describe("OIDC group profile mapping through the real callback", () => {
+	// `groups` is what Authelia's `legacy` claims policy puts in the userinfo
+	// response (and the id_token). The hook under test rewrites role + userGroup
+	// on every OAuth callback, so a directory change converges at next login.
+	beforeEach(async () => {
+		process.env.OAUTH_ALLOW_NEW_USERS = "true";
+		tables.set("userGroup", [
+			{ id: 1, name: "ztnet_admin", maxNetworks: 50 },
+			{ id: 2, name: "ztnet_operator", maxNetworks: 20 },
+			{ id: 3, name: "ztnet_user", maxNetworks: 5, isDefault: true },
+		]);
+		tables.set("user", [
+			{
+				id: "user-existing",
+				name: "Existing",
+				email: "oauth.user@example.com",
+				emailVerified: true,
+				role: "USER",
+				userGroupId: 3,
+				isActive: true,
+				firstTime: false,
+				createdAt: new Date(),
+				updatedAt: new Date(),
+			},
+			{
+				id: "user-other-admin",
+				name: "Other Admin",
+				email: "admin@example.com",
+				emailVerified: true,
+				role: "ADMIN",
+				userGroupId: 1,
+				isActive: true,
+				firstTime: false,
+				createdAt: new Date(),
+				updatedAt: new Date(),
+			},
+		]);
+		tables.set("account", [
+			{
+				id: "acc-existing",
+				userId: "user-existing",
+				providerId: "oauth",
+				accountId: "idp-user-1",
+				createdAt: new Date(),
+				updatedAt: new Date(),
+			},
+		]);
+	});
+
+	const existingUser = () =>
+		tables.get("user")?.find((u) => u.id === "user-existing") as Record<string, unknown>;
+
+	it("promotes an existing user to the admin profile when the groups claim grants it", async () => {
+		idpProfile = { ...idpProfile, groups: ["app_admin", "app_users"] };
+		const result = await completeOAuthLogin();
+		expect(result.status).toBe(302);
+		expect(existingUser()).toMatchObject({ role: "ADMIN", userGroupId: 1 });
+	});
+
+	it("assigns the operator profile from a platform team group", async () => {
+		idpProfile = { ...idpProfile, groups: ["platform-team"] };
+		await completeOAuthLogin();
+		expect(existingUser()).toMatchObject({ role: "USER", userGroupId: 2 });
+	});
+
+	it("leaves role and group untouched when no group matches", async () => {
+		idpProfile = { ...idpProfile, groups: ["unrelated"] };
+		await completeOAuthLogin();
+		expect(existingUser()).toMatchObject({ role: "USER", userGroupId: 3 });
+	});
+
+	it("keeps the last admin when the profile is not admin", async () => {
+		tables.set(
+			"user",
+			(tables.get("user") ?? []).filter((u) => u.id !== "user-other-admin"),
+		);
+		idpProfile = { ...idpProfile, groups: ["app_users"] };
+		await completeOAuthLogin();
+		expect(existingUser()).toMatchObject({ role: "ADMIN", userGroupId: 3 });
+	});
+
+	it("does not touch profiles on credential (non-callback) sessions", async () => {
+		idpProfile = { ...idpProfile, groups: ["app_admin"] };
+		await authModule.onSessionCreated("user-existing", {
+			path: "/sign-in/email",
+			headers: new Headers(),
+		});
+		expect(existingUser()).toMatchObject({ role: "USER", userGroupId: 3 });
+	});
+});
