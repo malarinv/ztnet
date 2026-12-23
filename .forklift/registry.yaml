@@ -1,0 +1,88 @@
+# forklift registry for the ztnet fork (platform/ztnet).
+#
+# origin = Forgejo working repo (platform/ztnet), fork = the GitHub mirror
+# malarinv/ztnet, upstream = sinamics/ztnet. Sync rebases the fork branches
+# onto upstream/main.
+generatedAt: "2026-12-23T05:06:18Z"
+
+# git rev-list --count upstream/main..development at the last verified rebuild
+# (5 fork commits: OIDC profiles, platform chart, repo move, forklift
+# registry, fork image wiring).
+expected_fork_commit_count: 5
+
+features:
+  - name: "OIDC directory profiles"
+    description: >-
+      Maps the IdP's `groups` claim (id_token first, userinfo fallback) onto
+      ztnet's three profiles via ZTNET_OIDC_GROUP_MAP, and applies the profile
+      (role + UserGroup) on every OAuth callback while never demoting the last
+      admin. Seeds the ztnet_admin/ztnet_operator/ztnet_user groups.
+    owned_paths:
+      - "src/lib/oidcGroupProfiles.ts"
+      - "src/lib/auth.ts"
+      - "prisma/seeds/user-groups.ts"
+      - "prisma/seed.ts"
+      - ".env.example"
+      - "docs/docs/Installation/options.md"
+    protecting_tests:
+      - "src/server/api/__tests__/services/oidcGroupProfiles.test.ts"
+      - "src/server/api/__tests__/services/oauthCallbackGating.test.ts"
+    # prisma/seed.ts is the `prisma db seed` entrypoint and user-groups.ts is
+    # only imported by it; nothing in src/ imports the seed tree.
+    liveness_exempt: "prisma seed entrypoint, spawned by init-db.sh (npx prisma db seed)"
+    status: active
+  - name: "Platform deployment"
+    description: >-
+      Whiteblossom Helm chart (ztnet app, ZeroTier controller, CNPG Postgres),
+      catalog entry, flux values, TechDocs and the ztnet-dev skill.
+    owned_paths:
+      - "chart"
+      - "catalog-info.yaml"
+      - "flux-values.yaml"
+      - "mkdocs.yml"
+      - "docs/index.md"
+      - "docs/roles-and-access.md"
+      - "skills"
+      - ".forgejo"
+      - "AGENTS.md"
+    coverage_exempt: "Helm/catalog/docs: no TypeScript behavior to test here."
+    status: active
+
+divergences: []
+removals: []
+owned_symbols: []
+
+harness:
+  version: 1
+
+  fork:
+    name: "platform/ztnet"
+    short: "zt"
+    remote: "origin"
+    branch: "development"
+
+  upstream:
+    name: "sinamics/ztnet"
+    short: "upstream"
+    remote: "upstream"
+    branch: "main"
+
+  project:
+    languages: ["typescript"]
+    source_roots: ["src/", "prisma/"]
+    test_globs: ["src/**/__tests__/**", "src/**/*.test.ts", "src/**/*.test.tsx"]
+    typecheck_command: "npx tsc --noEmit"
+    test_command: "npm run test"
+    lint_command: "npm run lint"
+    conflict_marker_globs: ["src/**/*.ts", "src/**/*.tsx", "prisma/schema.prisma", "package.json"]
+    package_aliases:
+      "~": "src"
+
+  checks:
+    behavioral_source_regex: "\\.tsx?$"
+    native_sentinel: null
+    footprint_baseline: ".forklift/footprint-baseline.json"
+    excludes: [".forklift/", ".agents/", "node_modules/", ".next/", "coverage/", "chart/charts/"]
+
+  sync_command: "git rebase upstream/main"
+  fork_doc: ".forklift/README.md"
