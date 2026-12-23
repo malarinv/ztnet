@@ -10,7 +10,7 @@ workloadKind: Deployment
 replicaCount: 1
 
 image:
-  repository: code-dev.whiteblossom.net/whiteblossom/ztnet
+  repository: code-dev.whiteblossom.net/platform/ztnet
   # Empty on purpose: publish-chart sets appVersion to the commit sha and the
   # base chart resolves `.Values.image.tag | default .Chart.AppVersion`.
   tag: ""

@@ -5,10 +5,10 @@ type: application
 version: 0.1.0
 appVersion: "0.1.0"
 sources:
-  - https://code-dev.whiteblossom.net/whiteblossom/ztnet
+  - https://code-dev.whiteblossom.net/platform/ztnet
 annotations:
-  org.opencontainers.image.source: https://code-dev.whiteblossom.net/whiteblossom/ztnet
-  whiteblossom.net/source-repo: whiteblossom/ztnet
+  org.opencontainers.image.source: https://code-dev.whiteblossom.net/platform/ztnet
+  whiteblossom.net/source-repo: platform/ztnet
 dependencies:
   - name: whiteblossom-base-chart
     version: "^1.6.0"

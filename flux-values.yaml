@@ -2,7 +2,7 @@
 # A Helm `env` list is replaced, not merged, so this carries the WHOLE list -
 # including every entry that also exists in chart/values.yaml.
 image:
-  repository: code-dev.whiteblossom.net/whiteblossom/ztnet
+  repository: code-dev.whiteblossom.net/platform/ztnet
 
 env:
   - name: NEXTAUTH_URL

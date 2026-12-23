@@ -5,7 +5,7 @@ description: Use for ZTNET (Whiteblossom ZeroTier control plane) work - OIDC gro
 
 # ztnet-dev
 
-Fork of `sinamics/ztnet` at `whiteblossom/ztnet` (upstream remote `upstream`).
+Fork of `sinamics/ztnet` at `platform/ztnet` (upstream remote `upstream`).
 Stack: Next.js pages router, tRPC + `/api/v1` REST, Prisma, better-auth, biome, Jest.
 
 ## Where things are

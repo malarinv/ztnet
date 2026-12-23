@@ -4,8 +4,8 @@ metadata:
   name: ztnet
   description: ZTNET - ZeroTier controller web UI with OIDC directory profiles
   annotations:
-    gitea.whiteblossom.xyz/project-slug: whiteblossom/ztnet
-    github.com/project-slug: whiteblossom/ztnet
+    gitea.whiteblossom.xyz/project-slug: platform/ztnet
+    github.com/project-slug: platform/ztnet
     backstage.io/kubernetes-id: ztnet
     backstage.io/kubernetes-namespace: ztnet
     backstage.io/kubernetes-label-selector: app.kubernetes.io/instance=ztnet
